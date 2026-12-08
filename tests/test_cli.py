@@ -490,19 +490,43 @@ def test_edit_refuses_what_it_cannot_patch(project, index, lock, message, capsys
     assert index.requests == []
 
 
-def test_edit_refuses_a_transitive_dependency(project, index, capsys):
-    filename, data = make_wheel(name="helper")
-    index.add(filename, data)
-    lock = (project / "uv.lock").read_text()
-    (project / "uv.lock").write_text(
-        lock + "\n" + registry_package("helper", "1.0", [(filename, data)])
+TRANSITIVE = PYPROJECT.replace('["demo==1.0"]', '["lib==1.0"]')
+
+
+def test_a_dependency_of_a_dependency_is_patched_through_a_constraint(project, capsys):
+    """uv ignores [tool.uv.sources] for packages that are not direct dependencies, unless
+    they are listed in constraint-dependencies."""
+    pyproject = project / "pyproject.toml"
+    pyproject.write_text(TRANSITIVE)
+    edited(project)
+    capsys.readouterr()
+    assert run(project, "apply") == 1
+    out = capsys.readouterr().out
+    assert (
+        '  +[tool.uv]\n  +constraint-dependencies = ["demo==1.0"]\n  +\n  +[tool.uv.sources]\n'
+        in out
     )
-    with pytest.raises(SystemExit) as exit:
-        run(project, "edit", "helper")
-    assert exit.value.code == 2
-    err = capsys.readouterr().err
-    assert "helper is not a direct dependency of this project" in err
-    assert "uv add 'helper==1.0'" in err
+    assert run(project, "apply", "--yes") == 0
+    path = built(project)
+    expected = f'{TRANSITIVE}\n[tool.uv]\nconstraint-dependencies = ["demo==1.0"]\n'
+    assert pyproject.read_text() == f'{expected}\n[tool.uv.sources]\ndemo = {{ path = "{path}" }}\n'
+    relock(project)
+    assert run(project, "check") == 0
+    assert run(project, "apply") == 0  # nothing left to change
+    pyproject.write_text(pyproject.read_text().replace(expected, TRANSITIVE))
+    assert run(project, "check") == 1
+    assert (
+        "patches/demo+1.0.patch is not applied; run uvpatch apply --yes" in capsys.readouterr().err
+    )
+    assert run(project, "apply", "--yes") == 0
+    assert run(project, "remove", "demo", "--yes") == 0
+    assert pyproject.read_text() == TRANSITIVE
+
+
+def test_a_direct_dependency_gets_no_constraint(project):
+    edited(project)
+    assert run(project, "apply", "--yes") == 0
+    assert "constraint" not in (project / "pyproject.toml").read_text()
 
 
 def unsafe(entries):
@@ -1051,14 +1075,6 @@ def test_a_source_with_more_than_a_path_is_not_taken_for_uvpatchs(project, capsy
     assert "pyproject.toml has its own source for demo" in capsys.readouterr().err
 
 
-def test_apply_refuses_a_package_that_is_no_longer_a_direct_dependency(project, capsys):
-    edited(project)
-    (project / "pyproject.toml").write_text(PYPROJECT.replace('"demo==1.0"', '"other"'))
-    assert run(project, "apply", "--yes") == 1
-    assert "demo is not a direct dependency of this project" in capsys.readouterr().err
-    assert builds(project) == []
-
-
 @pytest.mark.parametrize("field", ["version", "file name"])
 def test_a_lock_entry_must_match_the_build_in_file_name_and_version(project, field, capsys):
     edited(project)
@@ -1166,3 +1182,15 @@ def test_remove_writes_nothing_if_pyproject_changes_meanwhile(project, monkeypat
     assert "pyproject.toml changed while uvpatch ran" in capsys.readouterr().err
     assert (project / "pyproject.toml").read_text().endswith("# edited meanwhile\n")
     assert (project / "patches/demo+1.0.patch").exists()
+
+
+def test_remove_keeps_a_constraint_that_uvpatch_did_not_add(project):
+    pyproject = project / "pyproject.toml"
+    pyproject.write_text(
+        PYPROJECT + '\n[tool.uv]\nconstraint-dependencies = ["demo==1.0"]  # ours\n'
+    )
+    before = pyproject.read_text()
+    edited(project)
+    assert run(project, "apply", "--yes") == 0
+    assert run(project, "remove", "demo", "--yes") == 0
+    assert pyproject.read_text() == before

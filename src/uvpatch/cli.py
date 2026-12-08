@@ -19,13 +19,17 @@ from uvpatch.patch import FilePatch, PatchError, apply, diff, parse
 from uvpatch.project import (
     NAME,
     PATCHES,
+    WHEEL_NAME,
     Locked,
     Project,
     ProjectError,
+    constraint,
     locked,
     normalize,
     ours,
+    with_constraint,
     with_source,
+    without_constraint,
     without_source,
 )
 from uvpatch.wheel import RECORD_FILES, WheelError, build, fetch, listing, open_wheel, write
@@ -105,13 +109,6 @@ def patches(root: Path) -> dict[str, Patch]:
     return found
 
 
-def not_direct(name: str, number: str) -> str:
-    return (
-        f"{name} is not a direct dependency of this project, and uv only applies "
-        f"[tool.uv.sources] to direct dependencies; add it first: uv add '{name}=={number}'"
-    )
-
-
 def current_wheel(project: Project, name: str, existing: Patch | None) -> Locked:
     """The wheel of `name` that uv.lock pins: the one from the index, or, once uv.lock installs
     the patched build, the one that the saved patch was made from."""
@@ -125,9 +122,6 @@ def current_wheel(project: Project, name: str, existing: Patch | None) -> Locked
 
 
 def edit(project: Project, name: str) -> int:
-    entry = project.entry(name)
-    if not project.direct(name):
-        raise ProjectError(not_direct(name, str(entry.get("version"))))
     existing = patches(project.root).get(name)
     wheel = current_wheel(project, name, existing)
     scratch, folder = inside(project.root, SCRATCH), inside(project.root, f"{SCRATCH}/{name}")
@@ -264,8 +258,6 @@ def origin(project: Project, patch: Patch) -> Locked:
     except ProjectError as exc:
         raise Mismatch(str(exc)) from None
     number = str(entry.get("version"))
-    if not project.direct(wheel.name):
-        raise Mismatch(not_direct(wheel.name, wheel.version))
     source = project.source(wheel.name)
     if source is not None and not ours(source):
         raise Mismatch(
@@ -340,6 +332,14 @@ def remove(root: Path, path: str) -> None:
         (root / path).parent.rmdir()
 
 
+def missing_constraint(project: Project, wheel: Locked) -> str | None:
+    """The constraint that a package which is not a direct dependency needs, so that uv applies
+    its source, if pyproject.toml lacks it."""
+    needed = constraint(wheel.name, wheel.version)
+    missing = not project.direct(wheel.name) and needed not in project.constraints()
+    return needed if missing else None
+
+
 def show(old: str, new: str) -> None:
     """Print the change to pyproject.toml, if there is one."""
     if new != old:
@@ -370,6 +370,9 @@ def run_apply(project: Project, yes: bool) -> int:
         say(f"No patches in {PATCHES}/.")
         return 0
     text = project.text
+    for item in builds:  # constraints first, so that a new [tool.uv] comes before its sources
+        if needed := missing_constraint(project, item.wheel):
+            text = with_constraint(text, needed)
     for item in builds:
         wheel = item.wheel
         if project.source(wheel.name) != {"path": item.path}:
@@ -406,7 +409,11 @@ def run_check(project: Project) -> int:
         label = f"{wheel.name} {wheel.version}"
         entry = project.entry(wheel.name)
         source = ours(project.source(wheel.name))
-        if not source or not (project.root / source).is_file():
+        if (
+            not source
+            or missing_constraint(project, wheel)
+            or not (project.root / source).is_file()
+        ):
             problems.append(f"{label}: {item.patch.path} is not applied; run uvpatch apply --yes")
         elif source != item.path or not item.current:  # compared byte for byte
             problems.append(
@@ -428,6 +435,12 @@ def run_check(project: Project) -> int:
     return 1 if problems else 0
 
 
+def version_of(build: str) -> str:
+    """The version a build was made from: 1.0 for patches/KEY/demo-1.0+patched-py3-none-any.whl."""
+    match = WHEEL_NAME.fullmatch(build.rpartition("/")[2])
+    return match["version"].removesuffix("+patched").removesuffix(".patched") if match else ""
+
+
 def run_remove(project: Project, name: str, yes: bool) -> int:
     patch = patches(project.root).get(name)
     source = project.source(name)
@@ -439,6 +452,10 @@ def run_remove(project: Project, name: str, yes: bool) -> int:
     if not patch and not build:
         raise ProjectError(f"{name} has no patch and no build in {PATCHES}/")
     text = without_source(project.text, name) if build else project.text
+    version = patch.wheel.version if patch else version_of(build or "")
+    # Only the constraint that apply adds, for a package that is not a direct dependency.
+    if not project.direct(name) and constraint(name, version) in project.constraints():
+        text = without_constraint(text, constraint(name, version))
     for path in [path for path in (patch.path if patch else None, build) if path]:
         inside(project.root, path)  # refused now, before anything is written
         if os.path.lexists(project.root / path):

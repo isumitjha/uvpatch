@@ -15,7 +15,6 @@ def uv(project, *args):
     env = {key: value for key, value in os.environ.items() if key != "VIRTUAL_ENV"}
     env.update(
         UV_OFFLINE="1",
-        UV_NO_CONFIG="1",
         UV_PYTHON_DOWNLOADS="never",
         UV_CACHE_DIR=str(project.parent / "uv-cache"),
     )
@@ -67,4 +66,27 @@ def test_uv_sync_installs_the_patched_wheel(tmp_path, index):
     patch(project, 'def hello():\n    return "second fix"\n')
     uv(project, "sync")
     assert hello(project) == "second fix"
+    assert main(["check", "--project", str(project)]) == 0
+
+
+def test_uv_sync_installs_a_patched_dependency_of_a_dependency(tmp_path, index):
+    filename, data = make_wheel()
+    index.add(filename, data)
+    wheels = tmp_path / "wheels"  # lib, which needs demo, comes from a local index
+    wheels.mkdir()
+    lib_name, lib = make_wheel(
+        files={"lib.py": b"import demo\n"}, name="lib", requires=["demo==1.0"]
+    )
+    (wheels / lib_name).write_bytes(lib)
+    project = tmp_path / "app"
+    project.mkdir()
+    (project / "pyproject.toml").write_text(
+        PYPROJECT.replace('["demo==1.0"]', '["lib==1.0"]')
+        + f'\n[[tool.uv.index]]\nname = "local"\nurl = "{wheels.as_uri()}"\nformat = "flat"\n'
+    )
+    (project / "uv.lock").write_text(lock_file(registry_package("demo", "1.0", [(filename, data)])))
+
+    patch(project, 'def hello():\n    return "fixed below"\n')
+    uv(project, "sync")
+    assert hello(project) == "fixed below"
     assert main(["check", "--project", str(project)]) == 0

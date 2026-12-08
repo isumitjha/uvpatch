@@ -1,7 +1,15 @@
 import pytest
 from conftest import INDEX, PYPROJECT, REGISTRY, lock_file, make_wheel, registry_package, sha256
 
-from uvpatch.project import Project, ProjectError, locked, with_source, without_source
+from uvpatch.project import (
+    Project,
+    ProjectError,
+    locked,
+    with_constraint,
+    with_source,
+    without_constraint,
+    without_source,
+)
 
 SHA = "a" * 64
 
@@ -198,3 +206,54 @@ def test_without_source(text, expected):
 def test_without_source_refuses_what_it_cannot_remove_exactly(text):
     with pytest.raises(ProjectError, match="delete its line in \\[tool.uv.sources\\] yourself"):
         without_source(text, "demo")
+
+
+ITEM = '"demo==1.0"'
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("", f"\n[tool.uv]\nconstraint-dependencies = [{ITEM}]\n"),
+        (
+            '[project]\nname = "x"',
+            f'[project]\nname = "x"\n\n[tool.uv]\nconstraint-dependencies = [{ITEM}]\n',
+        ),
+        (
+            "[tool.uv]\npackage = false\n",
+            f"[tool.uv]\nconstraint-dependencies = [{ITEM}]\npackage = false\n",
+        ),
+        (
+            '[tool.uv]\r\nconstraint-dependencies = ["a<2"]  # pins\r\n',
+            f'[tool.uv]\r\nconstraint-dependencies = ["a<2", {ITEM}]  # pins\r\n',
+        ),
+        (
+            '[tool.uv]\nconstraint-dependencies = [\n    "a<2",\n]\n',
+            f'[tool.uv]\nconstraint-dependencies = [\n    {ITEM},\n    "a<2",\n]\n',
+        ),
+    ],
+)
+def test_constraints_are_added_and_removed_exactly(text, expected):
+    assert with_constraint(text, "demo==1.0") == expected
+    assert without_constraint(expected, "demo==1.0") == (
+        text if text.endswith("\n") or not text else text + "\n"
+    )
+
+
+def test_an_empty_list_of_constraints_takes_the_new_one():
+    text = "[tool.uv]\nconstraint-dependencies = []\n"
+    assert with_constraint(text, "demo==1.0") == f"[tool.uv]\nconstraint-dependencies = [{ITEM}]\n"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'x = """\nconstraint-dependencies = [\n"""\n',
+        "[tool.other]\nconstraint-dependencies = []\n",  # another tool's setting
+    ],
+)
+def test_with_constraint_refuses_what_it_cannot_add_exactly(text):
+    with pytest.raises(
+        ProjectError, match="constraint-dependencies in its \\[tool.uv\\] table yourself"
+    ):
+        with_constraint(text, "demo==1.0")
