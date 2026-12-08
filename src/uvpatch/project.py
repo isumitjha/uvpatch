@@ -21,6 +21,9 @@ WHEEL_NAME = re.compile(
 # and with it uv.lock, changes whenever its contents do. uv does not hash a path wheel again.
 BUILD = re.compile(r"patches/[0-9a-f]{12}/([A-Za-z0-9_.!+-]+\.whl)")
 SOURCES_TABLE = re.compile(r"\s*\[\s*tool\s*\.\s*uv\s*\.\s*sources\s*\]\s*(?:#.*)?")
+UV_TABLE = re.compile(r"\s*\[\s*tool\s*\.\s*uv\s*\]\s*(?:#.*)?")
+CONSTRAINTS = re.compile(r"(\s*constraint-dependencies\s*=\s*\[)(.*)(\]\s*(?:#.*)?)")
+CONSTRAINTS_KEY = re.compile(r"\s*constraint-dependencies\s*=\s*\[")
 TABLE = re.compile(r"\s*\[")
 KEY = re.compile(r'\s*"?([A-Za-z0-9._-]+)"?\s*=')
 
@@ -188,6 +191,9 @@ class Project:
                     return True
         return False
 
+    def constraints(self) -> list[Any]:
+        return self.data.get("tool", {}).get("uv", {}).get("constraint-dependencies", [])
+
     def source(self, name: str) -> Any:
         """The [tool.uv.sources] entry for `name`, if there is one."""
         sources = self.data.get("tool", {}).get("uv", {}).get("sources", {})
@@ -253,6 +259,8 @@ def bare(data: dict[str, Any]) -> dict[str, Any]:
     uv = tool.get("uv", {})
     if uv.get("sources") == {}:
         del uv["sources"]
+    if uv.get("constraint-dependencies") == []:
+        del uv["constraint-dependencies"]
     if tool.get("uv") == {}:
         del tool["uv"]
     if data.get("tool") == {}:
@@ -294,3 +302,95 @@ def without_source(text: str, name: str) -> str:
             "else; delete its line in [tool.uv.sources] yourself"
         )
     return new
+
+
+def constraint(name: str, version: str) -> str:
+    """What apply adds to constraint-dependencies for a package that is not a direct dependency:
+    uv applies [tool.uv.sources] to the packages listed there too."""
+    return f"{name}=={version}"
+
+
+def checked(text: str, new: str, expected: dict[str, Any], failure: str) -> str:
+    """`new`, if it parses to `expected`, with lists of constraints in any order."""
+
+    def comparable(data: dict[str, Any]) -> dict[str, Any]:
+        data = bare(data)
+        uv = data.get("tool", {}).get("uv", {})
+        if isinstance(uv.get("constraint-dependencies"), list):
+            uv["constraint-dependencies"] = sorted(map(str, uv["constraint-dependencies"]))
+        return data
+
+    try:
+        if new != text and comparable(tomllib.loads(new)) == comparable(expected):
+            return new
+    except tomllib.TOMLDecodeError:
+        pass
+    raise ProjectError(failure)
+
+
+def with_constraint(text: str, entry: str) -> str:
+    """`text` with `entry` added to constraint-dependencies in [tool.uv]: to the list if there is
+    one, else as a new line in [tool.uv], else in a new [tool.uv] table at the end of the file."""
+    newline = "\r\n" if "\r\n" in text else "\n"
+    quoted = f'"{entry}"'
+    lines = text.splitlines(keepends=True)
+    key = next((i for i, line in enumerate(lines) if CONSTRAINTS_KEY.match(line)), None)
+    table = next(
+        (i for i, line in enumerate(lines) if UV_TABLE.fullmatch(line.rstrip("\r\n"))), None
+    )
+    if key is not None and (match := CONSTRAINTS.fullmatch(lines[key].rstrip("\r\n"))):
+        items = match[2].rstrip()
+        comma = "" if not items.strip() else " " if items.endswith(",") else ", "
+        lines[key] = f"{match[1]}{items}{comma}{quoted}{match[3]}{newline}"
+    elif key is not None:  # a list over several lines: the new item goes first
+        lines.insert(key + 1, f"    {quoted},{newline}")
+    elif table is not None:
+        lines.insert(table + 1, f"constraint-dependencies = [{quoted}]{newline}")
+    else:
+        ending = "" if not text or text.endswith("\n") else newline
+        lines.append(
+            f"{ending}{newline}[tool.uv]{newline}constraint-dependencies = [{quoted}]{newline}"
+        )
+    expected = copy.deepcopy(tomllib.loads(text))
+    uv = expected.setdefault("tool", {}).setdefault("uv", {})
+    uv["constraint-dependencies"] = [*uv.get("constraint-dependencies", []), entry]
+    failure = (
+        "cannot add the constraint to pyproject.toml without changing anything else; add "
+        f"{quoted} to constraint-dependencies in its [tool.uv] table yourself"
+    )
+    return checked(text, "".join(lines), expected, failure)
+
+
+def without_constraint(text: str, entry: str) -> str:
+    """`text` without `entry` in constraint-dependencies, and without the list and the [tool.uv]
+    table if nothing else is left in them."""
+    quoted = f'"{entry}"'
+    lines = text.splitlines(keepends=True)
+    found = [i for i, line in enumerate(lines) if quoted in line]
+    if len(found) == 1:
+        line = lines[found[0]]
+        match = CONSTRAINTS.fullmatch(line.rstrip("\r\n"))
+        if (match[2] if match else line).strip().rstrip(",").strip() == quoted:
+            del lines[found[0]]  # the whole list, or the item's own line in a longer one
+        elif f"{quoted}, " in line:
+            lines[found[0]] = line.replace(f"{quoted}, ", "", 1)
+        else:
+            lines[found[0]] = line.replace(f", {quoted}", "", 1)
+        table = next(
+            (i for i, line in enumerate(lines) if UV_TABLE.fullmatch(line.rstrip("\r\n"))), None
+        )
+        if table is not None:
+            end = next(
+                (i for i in range(table + 1, len(lines)) if TABLE.match(lines[i])), len(lines)
+            )
+            if not any(lines[i].strip() for i in range(table + 1, end)):
+                at_end = end == len(lines) and table > 0 and not lines[table - 1].strip()
+                del lines[table - at_end : end]
+    expected = copy.deepcopy(tomllib.loads(text))
+    uv = expected.get("tool", {}).get("uv", {})
+    uv["constraint-dependencies"] = [c for c in uv.get("constraint-dependencies", []) if c != entry]
+    failure = (
+        "cannot remove the constraint from pyproject.toml without changing anything else; "
+        f"remove {quoted} from constraint-dependencies in [tool.uv] yourself"
+    )
+    return checked(text, "".join(lines), expected, failure)

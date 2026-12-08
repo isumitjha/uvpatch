@@ -36,12 +36,15 @@ def archive(entries) -> bytes:
     return output.getvalue()
 
 
-def make_wheel(files=DEMO, name="demo", version="1.0", tag="py3-none-any", purelib=True):
+def make_wheel(
+    files=DEMO, name="demo", version="1.0", tag="py3-none-any", purelib=True, requires=()
+):
     """(filename, bytes) of a wheel with `files`, METADATA, WHEEL and a matching RECORD."""
     dist_info = f"{name}-{version}.dist-info"
     entries = dict(files)
+    needs = "".join(f"Requires-Dist: {requirement}\n" for requirement in requires)
     entries[f"{dist_info}/METADATA"] = (
-        f"Metadata-Version: 2.4\nName: {name}\nVersion: {version}\n\nA package for tests.\n"
+        f"Metadata-Version: 2.4\nName: {name}\nVersion: {version}\n{needs}\nA package for tests.\n"
     ).encode()
     root = "true" if purelib else "false"
     entries[f"{dist_info}/WHEEL"] = (

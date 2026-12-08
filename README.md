@@ -7,7 +7,7 @@ uv has nothing like npm's patch-package. When a dependency has a bug and the fix
 
 `uvpatch` saves your edits to a locked dependency as a patch file, builds a patched wheel from the exact wheel that `uv.lock` pins plus that patch, and points `[tool.uv.sources]` at it. You commit the patch and the wheel, so a plain `uv sync` installs the fix on every machine and in CI, with no extra step. `uvpatch check` fails as soon as the patch no longer matches what is locked.
 
-Version 0.1 patches pure-Python packages that are direct dependencies of the project.
+It patches pure-Python packages, whether the project depends on them directly or only through other packages.
 
 ## Install
 
@@ -108,7 +108,7 @@ Each build goes into a folder named after the start of its sha256, so the path i
 
 While the source is in `pyproject.toml`, uv installs the patched build whatever version the requirement asks for, and `uv lock --upgrade` leaves it alone. To move to a new version:
 
-1. Delete the package's line from `[tool.uv.sources]`, update the requirement and run `uv lock`.
+1. Delete the package's line from `[tool.uv.sources]`, and its `NAME==VERSION` from `constraint-dependencies` if `apply` added one. Update the requirement and run `uv lock`.
 2. `uvpatch check` now reports that the patch was made for the old version.
 3. `uvpatch edit NAME` unpacks the new version and applies the old patch if every change still fits, also where the lines have moved, and says so. If a change does not fit, it says which, and unpacks the new version without the patch. Check the result or make the change again, then `uvpatch save NAME`, which replaces the old patch.
 4. `uvpatch apply --yes` and `uv sync`. Delete the old build's folder in `patches/`.
@@ -142,6 +142,7 @@ Run uvpatch remove tabulate --yes to remove them.
 - **The patch.** A unified diff of the original wheel's files against your copy, after a header that names the wheel, the index it comes from and its sha256, as `uv.lock` has them. `git apply` reads it too, except that it skips new or deleted empty files. Applying it is strict: every change must match at its line number, with no offset or fuzz, and a missing line end is only accepted on a file's last line, so a patch cannot change a line it does not show. Only `edit` looks further, for a patch made for another version, and only to give you a starting point to check.
 - **The patched wheel.** The locked wheel's files with the patch applied, and the version changed to `VERSION+patched` in the file name, in the `.dist-info` and `.data` folder names and in `METADATA`. `RECORD` is written again for the new files, and signatures of the old one are dropped. Files are stored uncompressed, so the same patch gives the same bytes with every Python and zlib: `apply` changes nothing when nothing changed, and `check` compares the committed wheel with a fresh build byte for byte.
 - **`pyproject.toml`.** `apply` adds one line to `[tool.uv.sources]`, or the table at the end of the file if there is none, and leaves every other line as it is, line endings included. Before writing, it checks that the result parses to the same data plus that one source, and otherwise refuses and prints the line to add yourself.
+- **Dependencies of dependencies.** uv ignores `[tool.uv.sources]` for a package the project does not depend on directly, unless the package is also in `constraint-dependencies`. For such a package `apply` also adds `"NAME==VERSION"` there, in `[tool.uv]` (or a new `[tool.uv]` table), which keeps it at the version the patch was made for. It does not become a dependency of the project, `check` fails without the constraint, and `remove` takes it out again.
 
 After `uv lock`, `uv.lock` pins the patched wheel and no longer mentions the original one, and a patch file can be edited like any other. So from then on `uvpatch` only accepts the wheel that a patch names if its index is one the project configures (in `[[tool.uv.index]]`, or PyPI unless one of those is the default) and that index lists the wheel with that sha256. An index that only `uv.lock` names does not count: a package from any index can be added to `uv.lock` without failing `uv lock --check`. It downloads the wheel from where the index says: a patch holds no URL. `check` prints the wheel, sha256 and index it verified.
 
@@ -158,13 +159,12 @@ After `uv lock`, `uv.lock` pins the patched wheel and no longer mentions the ori
 ## Limits
 
 - **Pure Python only.** Packages with platform-specific wheels (compiled extensions), and packages that have only a source distribution in `uv.lock`, are refused with the reason.
-- **Direct dependencies only.** uv ignores `[tool.uv.sources]` for packages that are only dependencies of dependencies, so `uvpatch` refuses them and prints the `uv add` command that makes one direct.
 - **Package indexes only.** The package must come from an index whose wheels `uv.lock` lists with a URL and sha256. Git, path and URL sources, local indexes (which uv locks without hashes), and indexes that need a login are not supported. Once `uv.lock` installs a build, the index must be PyPI or listed in `[[tool.uv.index]]`; one set only in `uv.toml` or the environment is not trusted.
 - **One version per package.** A `uv.lock` that pins several versions of the package, one per platform or Python version, is refused.
 - **Text files.** A patch holds changes to text files. Changing a binary file, renaming a file or changing its permissions is not supported.
 - **Size.** Builds are stored uncompressed, so they are a few times the size of the original wheel (tabulate's 35 KB wheel gives a 130 KB build).
 - **Index pages with hashes.** Once `uv.lock` installs a build, `check` needs the index to list sha256 hashes for its files, as PyPI and most indexes do (PEP 691 JSON or `#sha256=` links in PEP 503 HTML).
-- **One project.** In a workspace, run it at the root; only dependencies listed in the root `pyproject.toml` can be patched.
+- **One project.** Run it in the folder with `uv.lock`; in a workspace that is the root, and only the root `pyproject.toml` is read and changed.
 
 ## Development
 
@@ -175,10 +175,6 @@ uv run pytest
 ```
 
 Tests build their own wheels and serve them from a stand-in for the package index, so they need no network. One test runs the whole workflow against the real `uv`, offline, and checks that a plain `uv sync` installs the patched wheel. See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
-
-## Roadmap
-
-- Patch packages that are only dependencies of dependencies
 
 ## License
 
