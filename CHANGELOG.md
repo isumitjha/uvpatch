@@ -7,6 +7,7 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 ### Added
 
 - `remove NAME` drops a patch: its patch file, its build in `patches/` and its line in `[tool.uv.sources]` (with the table, if that was its only entry). It shows what would go and removes it only with `--yes`, and never removes a source that uvpatch did not write.
+- `edit` applies a patch made for another version of the package when every change still fits, also where the lines have moved, and otherwise says which change does not fit. `apply` and `check` still need an exact match.
 
 ## [0.1.0]
 

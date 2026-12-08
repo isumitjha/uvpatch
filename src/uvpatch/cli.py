@@ -137,9 +137,14 @@ def edit(project: Project, name: str) -> int:
             "or delete it to start over"
         )
     original = open_wheel(fetch(wheel), wheel)
-    files = original.files
+    files, problem = original.files, ""
     if existing and existing.wheel.same(wheel):
         files = apply(files, existing.changes)
+    elif existing:  # made for another version: it may still fit, a few lines away
+        try:
+            files = apply(files, existing.changes, moved=True)
+        except PatchError as exc:
+            problem = str(exc)
     if not os.path.lexists(scratch):
         scratch.mkdir()
         (scratch / ".gitignore").write_text("*\n", encoding="utf-8")
@@ -165,10 +170,15 @@ def edit(project: Project, name: str) -> int:
     label = f"{name} {wheel.version}"
     if existing and existing.wheel.same(wheel):
         say(f"Unpacked {label} into {SCRATCH}/{name}, with {existing.path} applied.")
+    elif existing and not problem:
+        say(f"Unpacked {label} into {SCRATCH}/{name}, with {existing.path} applied.")
+        say(
+            f"That patch was made for {existing.wheel.filename}: check the result; saving replaces it."
+        )
     else:
         say(f"Unpacked {label} into {SCRATCH}/{name}.")
         if existing:
-            say(f"{existing.path} is for another wheel and was not applied; saving replaces it.")
+            say(f"{existing.path} does not fit this version ({problem}); saving replaces it.")
     say(f"Edit the files there, then run: uvpatch save {name}")
     return 0
 

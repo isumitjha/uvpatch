@@ -291,20 +291,47 @@ def test_edit_after_apply_uses_the_wheel_the_patch_records(project, capsys):
     assert b'"patched"' in (project / ".uvpatch/demo/demo/greet.py").read_bytes()
 
 
-def test_saving_a_new_version_replaces_the_old_patch(project, index, capsys):
-    edited(project)
-    filename, data = make_wheel(version="1.1")
+def upgrade(project, index, files):
+    """uv.lock moved on to demo 1.1, whose wheel has `files`."""
+    filename, data = make_wheel(files=files, version="1.1")
     index.add(filename, data)
     (project / "uv.lock").write_text(lock_file(registry_package("demo", "1.1", [(filename, data)])))
     os.rename(project / ".uvpatch", project / "old-scratch")
+
+
+def test_edit_carries_a_patch_over_to_a_new_version(project, index, capsys):
+    edited(project)
+    moved = b"# new in 1.1\n\n" + DEMO["demo/greet.py"]
+    upgrade(project, index, {**DEMO, "demo/greet.py": moved})
     capsys.readouterr()
     assert run(project, "edit", "demo") == 0
-    out = capsys.readouterr().out
-    assert "patches/demo+1.0.patch is for another wheel and was not applied" in out
-    (project / ".uvpatch/demo/demo/greet.py").write_text("hello = 1\n")
+    assert capsys.readouterr().out.splitlines()[:2] == [
+        "Unpacked demo 1.1 into .uvpatch/demo, with patches/demo+1.0.patch applied.",
+        "That patch was made for demo-1.0-py3-none-any.whl: check the result; saving replaces it.",
+    ]
+    greet = (project / ".uvpatch/demo/demo/greet.py").read_bytes()
+    assert greet == moved.replace(b'"hello"', b'"patched"')
     assert run(project, "save", "demo") == 0
     assert os.listdir(project / "patches") == ["demo+1.1.patch"]
+    assert "\n # new in 1.1\n" in (project / "patches/demo+1.1.patch").read_text()
     assert "Removed patches/demo+1.0.patch, made for another version." in capsys.readouterr().out
+
+
+def test_edit_leaves_out_a_patch_that_no_longer_fits(project, index, capsys):
+    edited(project)
+    changed = DEMO["demo/greet.py"].replace(b'"hello"', b'"hi"')
+    upgrade(project, index, {**DEMO, "demo/greet.py": changed})
+    capsys.readouterr()
+    assert run(project, "edit", "demo") == 0
+    assert capsys.readouterr().out.splitlines()[:2] == [
+        "Unpacked demo 1.1 into .uvpatch/demo.",
+        (
+            "patches/demo+1.0.patch does not fit this version (demo/greet.py: the change at "
+            "line 1 does not match); saving replaces it."
+        ),
+    ]
+    assert (project / ".uvpatch/demo/demo/greet.py").read_bytes() == changed
+    assert run(project, "check") == 1  # apply and check stay exact
 
 
 def test_save_keeps_added_deleted_and_empty_files_and_line_ends(project, index):
