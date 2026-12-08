@@ -1,7 +1,7 @@
 import pytest
 from conftest import INDEX, PYPROJECT, REGISTRY, lock_file, make_wheel, registry_package, sha256
 
-from uvpatch.project import Project, ProjectError, locked, with_source
+from uvpatch.project import Project, ProjectError, locked, with_source, without_source
 
 SHA = "a" * 64
 
@@ -165,3 +165,36 @@ def test_with_source_refuses_a_multiline_string_that_looks_like_a_table():
     text = 'x = """\n[tool.uv.sources]\n"""\n'
     with pytest.raises(ProjectError, match="without changing anything else"):
         with_source(text, "demo", PATH)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            f'[project]\nname = "x"\n\n[tool.uv.sources]\ndemo = {{ path = "{PATH}" }}\n',
+            '[project]\nname = "x"\n',
+        ),
+        (
+            f'[a]\n\n[tool.uv.sources]\nDemo = {{ path = "{PATH}" }}\n\n[b]\nx = 1\n',
+            "[a]\n\n[b]\nx = 1\n",
+        ),
+        (
+            f'[tool.uv.sources]\r\nother = "x"\r\ndemo = {{ path = "{PATH}" }}\r\n',
+            '[tool.uv.sources]\r\nother = "x"\r\n',
+        ),
+    ],
+)
+def test_without_source(text, expected):
+    assert without_source(text, "demo") == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '[project]\nname = "x"\n',
+        f'[tool.uv]\nsources = {{ demo = {{ path = "{PATH}" }} }}\n',
+    ],
+)
+def test_without_source_refuses_what_it_cannot_remove_exactly(text):
+    with pytest.raises(ProjectError, match="delete its line in \\[tool.uv.sources\\] yourself"):
+        without_source(text, "demo")
