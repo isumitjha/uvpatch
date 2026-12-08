@@ -1045,3 +1045,97 @@ def test_a_lock_entry_must_match_the_build_in_file_name_and_version(project, fie
     (project / "uv.lock").write_text(lock)
     assert run(project, "check") == 1
     assert "from a source that is not patches/demo+1.0.patch" in capsys.readouterr().err
+
+
+def test_remove_shows_what_goes_and_then_removes_it(project, capsys):
+    edited(project)
+    assert run(project, "apply", "--yes") == 0
+    path = built(project)
+    before = sorted(p.relative_to(project).as_posix() for p in project.rglob("*") if p.is_file())
+    capsys.readouterr()
+    assert run(project, "remove", "demo") == 1
+    out = capsys.readouterr().out
+    assert out.startswith(f"demo: remove patches/demo+1.0.patch\ndemo: remove {path}\n")
+    assert f'  -demo = {{ path = "{path}" }}' in out
+    assert "  -[tool.uv.sources]" in out
+    assert out.endswith("Run uvpatch remove demo --yes to remove them.\n")
+    after = sorted(p.relative_to(project).as_posix() for p in project.rglob("*") if p.is_file())
+    assert after == before
+    assert run(project, "remove", "demo", "--yes") == 0
+    assert capsys.readouterr().out.endswith(
+        "Done. Run uv sync to install demo from the index again.\n"
+    )
+    assert (project / "pyproject.toml").read_text() == PYPROJECT
+    assert os.listdir(project / "patches") == []
+    assert run(project, "check") == 0
+
+
+def test_remove_keeps_other_sources(project):
+    pyproject = project / "pyproject.toml"
+    pyproject.write_text(PYPROJECT + '\n[tool.uv.sources]\nother = { path = "other" }\n')
+    before = pyproject.read_text()
+    edited(project)
+    assert run(project, "apply", "--yes") == 0
+    assert run(project, "remove", "demo", "--yes") == 0
+    assert pyproject.read_text() == before
+
+
+def test_remove_a_patch_that_was_never_applied(project):
+    edited(project)
+    assert run(project, "remove", "demo", "--yes") == 0
+    assert (project / "pyproject.toml").read_text() == PYPROJECT
+    assert not (project / "patches/demo+1.0.patch").exists()
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        ("", "demo has no patch and no build in patches/"),
+        (
+            '\n[tool.uv.sources]\ndemo = { index = "internal" }\n',
+            "pyproject.toml has its own source for demo; uvpatch only removes its own",
+        ),
+    ],
+)
+def test_remove_refuses_what_uvpatch_did_not_make(project, extra, message, capsys):
+    (project / "pyproject.toml").write_text(PYPROJECT + extra)
+    with pytest.raises(SystemExit) as exit:
+        run(project, "remove", "demo", "--yes")
+    assert exit.value.code == 2
+    assert message in capsys.readouterr().err
+    assert (project / "pyproject.toml").read_text() == PYPROJECT + extra
+
+
+@pytest.mark.parametrize("linked", ["build folder", "patches folder"])
+def test_remove_refuses_symlinks_before_writing_anything(project, tmp_path, linked, capsys):
+    edited(project)
+    assert run(project, "apply", "--yes") == 0
+    folder = (project / built(project)).parent if linked == "build folder" else project / "patches"
+    os.rename(folder, tmp_path / "moved")
+    folder.symlink_to(tmp_path / "moved")
+    pyproject = (project / "pyproject.toml").read_bytes()
+    moved = sorted(p.relative_to(tmp_path) for p in (tmp_path / "moved").rglob("*"))
+    with pytest.raises(SystemExit) as exit:
+        run(project, "remove", "demo", "--yes")
+    assert exit.value.code == 2
+    assert "goes through a symlink" in capsys.readouterr().err
+    assert (project / "pyproject.toml").read_bytes() == pyproject
+    assert sorted(p.relative_to(tmp_path) for p in (tmp_path / "moved").rglob("*")) == moved
+
+
+def test_remove_writes_nothing_if_pyproject_changes_meanwhile(project, monkeypatch, capsys):
+    edited(project)
+    assert run(project, "apply", "--yes") == 0
+    show = cli.show
+
+    def racing(old, new):
+        show(old, new)
+        (project / "pyproject.toml").write_text(old + "# edited meanwhile\n")
+
+    monkeypatch.setattr(cli, "show", racing)
+    with pytest.raises(SystemExit) as exit:
+        run(project, "remove", "demo", "--yes")
+    assert exit.value.code == 2
+    assert "pyproject.toml changed while uvpatch ran" in capsys.readouterr().err
+    assert (project / "pyproject.toml").read_text().endswith("# edited meanwhile\n")
+    assert (project / "patches/demo+1.0.patch").exists()

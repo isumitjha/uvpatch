@@ -93,9 +93,9 @@ Commit `patches/`, `pyproject.toml` and `uv.lock`. `.uvpatch/` keeps itself out 
 
 | Exit code | Meaning |
 | --------- | ------- |
-| 0 | Nothing left to do: unpacked (`edit`), saved (`save`), everything applied (`apply`), or every patch applies and is installed (`check`) |
-| 1 | Something is left: no changes to save (`save`), changes to write or a patch that does not fit `uv.lock` (`apply`), or a problem found (`check`) |
-| 2 | Invalid options, a package that cannot be patched, a download that does not match `uv.lock`, an unsafe or damaged wheel or patch, or a `pyproject.toml` it cannot change exactly |
+| 0 | Nothing left to do: unpacked (`edit`), saved (`save`), everything applied (`apply`), every patch applies and is installed (`check`), or removed (`remove --yes`) |
+| 1 | Something is left: no changes to save (`save`), changes to write or a patch that does not fit `uv.lock` (`apply`), a problem found (`check`), or files to remove (`remove`) |
+| 2 | Invalid options, a package that cannot be patched or has no patch to remove, a download that does not match `uv.lock`, an unsafe or damaged wheel or patch, or a `pyproject.toml` it cannot change exactly |
 | 130 | Interrupted |
 
 ### Changing a patch
@@ -113,6 +113,29 @@ While the source is in `pyproject.toml`, uv installs the patched build whatever 
 3. `uvpatch edit NAME` unpacks the new version without the old patch. Make the change again, then `uvpatch save NAME`, which replaces the old patch.
 4. `uvpatch apply --yes` and `uv sync`. Delete the old build's folder in `patches/`.
 
+### Removing a patch
+
+Once the fix is released, `uvpatch remove NAME` shows the patch, its build and the line in `pyproject.toml` that would go:
+
+```console
+$ uvpatch remove tabulate
+tabulate: remove patches/tabulate+0.9.0.patch
+tabulate: remove patches/10e87a6489d4/tabulate-0.9.0+patched-py3-none-any.whl
+pyproject.toml:
+  --- a/pyproject.toml
+  +++ b/pyproject.toml
+  @@ -3,6 +3,3 @@
+   version = "0.1.0"
+   requires-python = ">=3.13"
+   dependencies = ["tabulate==0.9.0"]
+  -
+  -[tool.uv.sources]
+  -tabulate = { path = "patches/10e87a6489d4/tabulate-0.9.0+patched-py3-none-any.whl" }
+Run uvpatch remove tabulate --yes to remove them.
+```
+
+`uvpatch remove NAME --yes` removes them, and `uv sync` then installs the package from the index again. The table goes too if the line was its only entry; every other line stays as it is. A source that `uvpatch` did not write is never removed.
+
 ## How it works
 
 - **The locked wheel.** `edit` reads the package's entry in `uv.lock`, picks its pure-Python wheel and downloads it from the URL there. It refuses the wheel unless its sha256 matches `uv.lock`, it has one `.dist-info` folder for that version, it installs as pure Python (`Root-Is-Purelib`), and every file matches its hash in the wheel's `RECORD`. Downloads are kept in `~/.cache/uvpatch` (or `$XDG_CACHE_HOME/uvpatch`) and checked against the hash again on every use.
@@ -128,7 +151,7 @@ After `uv lock`, `uv.lock` pins the patched wheel and no longer mentions the ori
 - **Verified input.** A wheel is used only when its sha256 matches `uv.lock` or, once `uv.lock` installs the build, when the project's index lists it with the sha256 in the patch. Its `RECORD` must match every file. A download that stops early or comes back different is refused before anything is written.
 - **Safe file names.** File names that are absolute or contain `..`, backslashes, colons or control characters, symlinks, names that a case-insensitive file system would store as one file, or as a file and a folder (in the wheel or in a patched build), and archives that unpack to more than 1 GiB are refused. `.uvpatch/NAME` is unpacked into a new temporary folder and renamed when complete, so a failure leaves nothing behind.
 - **No symlinks.** Nothing is written or removed through a symlink in the project: a symlinked `patches/`, build folder, `.uvpatch/` or `pyproject.toml` is refused, since a cloned repository can contain symlinks to anywhere.
-- **Dry run first.** `apply` writes nothing without `--yes`. With it, it writes only the new wheels and the lines it showed in `pyproject.toml`, and removes the builds those lines replace. `pyproject.toml` is not written if it changed while `uvpatch` ran, and a source in `[tool.uv.sources]` that `uvpatch` did not write is never replaced. Every file is written to a temporary file and renamed into place.
+- **Dry run first.** `apply` and `remove` write nothing without `--yes`. With it, `apply` writes only the new wheels and the lines it showed in `pyproject.toml`, and removes the builds those lines replace; `remove` removes only what it listed. `pyproject.toml` is not written if it changed while `uvpatch` ran, and a source in `[tool.uv.sources]` that `uvpatch` did not write is never replaced or removed. Every file is written to a temporary file and renamed into place.
 - **Network.** Only `https` URLs without credentials, and redirects only to `https`. A download stops after 60 seconds without data, 10 minutes in all, or 256 MiB. No token or credential is read or sent.
 - **Output.** Control characters are dropped from everything printed.
 
@@ -155,7 +178,6 @@ Tests build their own wheels and serve them from a stand-in for the package inde
 
 ## Roadmap
 
-- Remove a patch and its build in one step
 - Carry a patch over to a new version of the package when it still applies
 - Patch packages that are only dependencies of dependencies
 

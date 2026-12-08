@@ -244,3 +244,53 @@ def with_source(text: str, name: str, path: str) -> str:
             f"add this line to its [tool.uv.sources] table yourself:\n  {entry}"
         )
     return new
+
+
+def bare(data: dict[str, Any]) -> dict[str, Any]:
+    """`data` without an empty [tool.uv.sources], [tool.uv] or [tool]: the same to uv."""
+    data = copy.deepcopy(data)
+    tool = data.get("tool", {})
+    uv = tool.get("uv", {})
+    if uv.get("sources") == {}:
+        del uv["sources"]
+    if tool.get("uv") == {}:
+        del tool["uv"]
+    if data.get("tool") == {}:
+        del data["tool"]
+    return data
+
+
+def without_source(text: str, name: str) -> str:
+    """`text` without the line for `name` in [tool.uv.sources], and without the table if that
+    was its only entry. Raises ProjectError unless the result parses to the same data without
+    that source."""
+    lines = text.splitlines(keepends=True)
+    start = next(
+        (i for i, line in enumerate(lines) if SOURCES_TABLE.fullmatch(line.rstrip("\r\n"))), None
+    )
+    if start is not None:
+        end = next((i for i in range(start + 1, len(lines)) if TABLE.match(lines[i])), len(lines))
+        table = range(start + 1, end)
+        same = [i for i in table if (key := KEY.match(lines[i])) and normalize(key[1]) == name]
+        if len(same) == 1:
+            del lines[same[0]]
+            end -= 1
+            if not any(lines[i].strip() for i in range(start + 1, end)):
+                # The table held nothing else: remove it, with the blank line before it at the end.
+                at_end = end == len(lines) and start > 0 and not lines[start - 1].strip()
+                del lines[start - at_end : end]
+    new = "".join(lines)
+    expected = tomllib.loads(text)
+    sources = expected.get("tool", {}).get("uv", {}).get("sources", {})
+    for key in [key for key in sources if normalize(key) == name]:
+        del sources[key]
+    try:
+        same_data = bare(tomllib.loads(new)) == bare(expected)
+    except tomllib.TOMLDecodeError:
+        same_data = False
+    if new == text or not same_data:
+        raise ProjectError(
+            f"cannot remove the source of {name} from pyproject.toml without changing anything "
+            "else; delete its line in [tool.uv.sources] yourself"
+        )
+    return new

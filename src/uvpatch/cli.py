@@ -26,6 +26,7 @@ from uvpatch.project import (
     normalize,
     ours,
     with_source,
+    without_source,
 )
 from uvpatch.wheel import RECORD_FILES, WheelError, build, fetch, listing, open_wheel, write
 
@@ -329,6 +330,25 @@ def remove(root: Path, path: str) -> None:
         (root / path).parent.rmdir()
 
 
+def show(old: str, new: str) -> None:
+    """Print the change to pyproject.toml, if there is one."""
+    if new != old:
+        say("pyproject.toml:")
+        lines = difflib.unified_diff(
+            old.splitlines(), new.splitlines(), "a/pyproject.toml", "b/pyproject.toml"
+        )
+        for line in lines:
+            say(f"  {line.rstrip()}")
+
+
+def unchanged(project: Project) -> Path:
+    """pyproject.toml, once it is clear that it did not change since uvpatch read it."""
+    pyproject = inside(project.root, "pyproject.toml")
+    if pyproject.read_bytes() != project.text.encode():
+        raise ProjectError("pyproject.toml changed while uvpatch ran; run it again")
+    return pyproject
+
+
 def run_apply(project: Project, yes: bool) -> int:
     builds, problems = prepare(project)
     if problems:
@@ -349,22 +369,14 @@ def run_apply(project: Project, yes: bool) -> int:
         )
         if item.previous:
             say(f"{wheel.name} {wheel.version}: remove {item.previous}, the build it replaces")
-    if text != project.text:
-        say("pyproject.toml:")
-        lines = difflib.unified_diff(
-            project.text.splitlines(), text.splitlines(), "a/pyproject.toml", "b/pyproject.toml"
-        )
-        for line in lines:
-            say(f"  {line.rstrip()}")
+    show(project.text, text)
     if all(item.current for item in builds) and text == project.text:
         say("Everything is applied.")
         return 0
     if not yes:
         say("Run uvpatch apply --yes to write these changes.")
         return 1
-    pyproject = inside(project.root, "pyproject.toml")
-    if pyproject.read_bytes() != project.text.encode():
-        raise ProjectError("pyproject.toml changed while uvpatch ran; run apply again")
+    pyproject = unchanged(project)
     for item in builds:
         if not item.current:
             write(inside(project.root, item.path), item.data)
@@ -406,6 +418,36 @@ def run_check(project: Project) -> int:
     return 1 if problems else 0
 
 
+def run_remove(project: Project, name: str, yes: bool) -> int:
+    patch = patches(project.root).get(name)
+    source = project.source(name)
+    build = ours(source)
+    if source is not None and not build:
+        raise ProjectError(
+            f"pyproject.toml has its own source for {name}; uvpatch only removes its own"
+        )
+    if not patch and not build:
+        raise ProjectError(f"{name} has no patch and no build in {PATCHES}/")
+    text = without_source(project.text, name) if build else project.text
+    for path in [path for path in (patch.path if patch else None, build) if path]:
+        inside(project.root, path)  # refused now, before anything is written
+        if os.path.lexists(project.root / path):
+            say(f"{name}: remove {path}")
+    show(project.text, text)
+    if not yes:
+        say(f"Run uvpatch remove {name} --yes to remove them.")
+        return 1
+    pyproject = unchanged(project)
+    if text != project.text:
+        write(pyproject, text.encode(), stat.S_IMODE(pyproject.stat().st_mode))
+    if patch:
+        os.unlink(inside(project.root, patch.path))
+    if build:
+        remove(project.root, build)
+    say(f"Done. Run uv sync to install {name} from the index again.")
+    return 0
+
+
 def package(value: str) -> str:
     if not NAME.fullmatch(value):
         raise argparse.ArgumentTypeError(f"not a package name: {value!r}")
@@ -417,9 +459,10 @@ def main(argv: list[str] | None = None) -> int:
         prog="uvpatch",
         description="Patch dependencies of a uv project. edit unpacks a locked wheel, save "
         "writes your changes to patches/, apply builds patched wheels and points "
-        "[tool.uv.sources] at them, and check verifies all of that against uv.lock.",
+        "[tool.uv.sources] at them, check verifies all of that against uv.lock, and remove "
+        "drops a patch again.",
         epilog="Exit status: 0 when nothing is left to do, 1 when something is (changes to "
-        "apply, a patch that no longer fits uv.lock, nothing to save), 2 on errors.",
+        "apply or remove, a patch that no longer fits uv.lock, nothing to save), 2 on errors.",
     )
     parser.add_argument("--version", action="version", version=version("isumitjha-uvpatch"))
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
@@ -450,6 +493,12 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser(
         "check", parents=[common], help="verify every patch against uv.lock and pyproject.toml"
     )
+    remover = commands.add_parser(
+        "remove", parents=[common, named], help="drop the patch of PACKAGE, its build and source"
+    )
+    remover.add_argument(
+        "--yes", action="store_true", help="remove them; without it, show what would go"
+    )
     args = parser.parse_args(argv)
     try:
         project = Project(args.project.resolve())
@@ -459,6 +508,8 @@ def main(argv: list[str] | None = None) -> int:
             return save(project, args.package)
         if args.command == "apply":
             return run_apply(project, args.yes)
+        if args.command == "remove":
+            return run_remove(project, args.package, args.yes)
         return run_check(project)
     except (ProjectError, WheelError, PatchError, OSError) as exc:
         parser.exit(2, printable(f"uvpatch: {exc}\n"))
