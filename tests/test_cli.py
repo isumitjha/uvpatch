@@ -5,6 +5,7 @@ import re
 import tomllib
 import urllib.error
 import zipfile
+from importlib.metadata import version
 
 import pytest
 from conftest import (
@@ -884,7 +885,7 @@ def test_version(capsys):
     with pytest.raises(SystemExit) as exit:
         main(["--version"])
     assert exit.value.code == 0
-    assert capsys.readouterr().out == "0.1.0\n"
+    assert capsys.readouterr().out == version("isumitjha-uvpatch") + "\n"
 
 
 def test_missing_files_and_bad_names(tmp_path, capsys):
