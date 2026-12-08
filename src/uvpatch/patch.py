@@ -151,8 +151,19 @@ def read_hunk(lines: list[bytes], i: int, change: FilePatch) -> int:
     return i
 
 
-def apply(files: dict[str, bytes], changes: list[FilePatch]) -> dict[str, bytes]:
-    """`files` with the changes made. Raises PatchError if any hunk does not match exactly."""
+def nearest(source: list[bytes], old: list[bytes], start: int, low: int) -> int:
+    """Where `old` is in `source`, not before `low` and as near to `start` as possible; `start`
+    if it is nowhere."""
+    found = [i for i in range(low, len(source) - len(old) + 1) if source[i : i + len(old)] == old]
+    return min(found, key=lambda i: (abs(i - start), i), default=start)
+
+
+def apply(
+    files: dict[str, bytes], changes: list[FilePatch], moved: bool = False
+) -> dict[str, bytes]:
+    """`files` with the changes made. Raises PatchError if any hunk does not match exactly at
+    its line number or, with `moved`, anywhere after the previous hunk, the nearest place first:
+    for a patch made for another version of the files."""
     result = dict(files)
     for change in changes:
         if change.old is None and change.path in result:
@@ -161,9 +172,12 @@ def apply(files: dict[str, bytes], changes: list[FilePatch]) -> dict[str, bytes]
             raise PatchError(f"{change.old} is not in the wheel")
         source = split_lines(result[change.old]) if change.old is not None else []
         output: list[bytes] = []
-        position = 0
+        position = shift = 0
         for hunk in change.hunks:
-            start = hunk.start - 1 if hunk.old else hunk.start
+            start = (hunk.start - 1 if hunk.old else hunk.start) + shift
+            if moved:
+                start = nearest(source, hunk.old, start, position)
+                shift = start - (hunk.start - 1 if hunk.old else hunk.start)
             matches = source[start : start + len(hunk.old)] == hunk.old
             if start < position or start > len(source) or not matches:
                 raise PatchError(f"{change.path}: the change at line {hunk.start} does not match")

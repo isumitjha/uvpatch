@@ -110,7 +110,7 @@ While the source is in `pyproject.toml`, uv installs the patched build whatever 
 
 1. Delete the package's line from `[tool.uv.sources]`, update the requirement and run `uv lock`.
 2. `uvpatch check` now reports that the patch was made for the old version.
-3. `uvpatch edit NAME` unpacks the new version without the old patch. Make the change again, then `uvpatch save NAME`, which replaces the old patch.
+3. `uvpatch edit NAME` unpacks the new version and applies the old patch if every change still fits, also where the lines have moved, and says so. If a change does not fit, it says which, and unpacks the new version without the patch. Check the result or make the change again, then `uvpatch save NAME`, which replaces the old patch.
 4. `uvpatch apply --yes` and `uv sync`. Delete the old build's folder in `patches/`.
 
 ### Removing a patch
@@ -139,7 +139,7 @@ Run uvpatch remove tabulate --yes to remove them.
 ## How it works
 
 - **The locked wheel.** `edit` reads the package's entry in `uv.lock`, picks its pure-Python wheel and downloads it from the URL there. It refuses the wheel unless its sha256 matches `uv.lock`, it has one `.dist-info` folder for that version, it installs as pure Python (`Root-Is-Purelib`), and every file matches its hash in the wheel's `RECORD`. Downloads are kept in `~/.cache/uvpatch` (or `$XDG_CACHE_HOME/uvpatch`) and checked against the hash again on every use.
-- **The patch.** A unified diff of the original wheel's files against your copy, after a header that names the wheel, the index it comes from and its sha256, as `uv.lock` has them. `git apply` reads it too, except that it skips new or deleted empty files. Applying it is strict: every change must match at its line number, with no offset or fuzz, and a missing line end is only accepted on a file's last line, so a patch cannot change a line it does not show.
+- **The patch.** A unified diff of the original wheel's files against your copy, after a header that names the wheel, the index it comes from and its sha256, as `uv.lock` has them. `git apply` reads it too, except that it skips new or deleted empty files. Applying it is strict: every change must match at its line number, with no offset or fuzz, and a missing line end is only accepted on a file's last line, so a patch cannot change a line it does not show. Only `edit` looks further, for a patch made for another version, and only to give you a starting point to check.
 - **The patched wheel.** The locked wheel's files with the patch applied, and the version changed to `VERSION+patched` in the file name, in the `.dist-info` and `.data` folder names and in `METADATA`. `RECORD` is written again for the new files, and signatures of the old one are dropped. Files are stored uncompressed, so the same patch gives the same bytes with every Python and zlib: `apply` changes nothing when nothing changed, and `check` compares the committed wheel with a fresh build byte for byte.
 - **`pyproject.toml`.** `apply` adds one line to `[tool.uv.sources]`, or the table at the end of the file if there is none, and leaves every other line as it is, line endings included. Before writing, it checks that the result parses to the same data plus that one source, and otherwise refuses and prints the line to add yourself.
 
@@ -178,7 +178,6 @@ Tests build their own wheels and serve them from a stand-in for the package inde
 
 ## Roadmap
 
-- Carry a patch over to a new version of the package when it still applies
 - Patch packages that are only dependencies of dependencies
 
 ## License

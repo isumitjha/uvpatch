@@ -77,6 +77,22 @@ def test_an_insertion_without_context_goes_after_its_line():
     assert apply({"f": b"a\nb\nc\n"}, parse(change)[1]) == {"f": b"a\nb\nx\nc\n"}
 
 
+def test_a_patch_for_another_version_may_have_moved():
+    changes = parse(CHANGE + b"@@ -5 +5 @@\n-e\n+E\n")[1]
+    moved = {"f": b"0\n1\n" + FILES["f"]}
+    with pytest.raises(PatchError, match="does not match"):
+        apply(moved, changes)
+    assert apply(moved, changes, moved=True) == {"f": b"0\n1\na\nb\nC\nd\nE\n"}
+
+
+def test_a_moved_change_goes_to_the_nearest_match():
+    changes = parse(HEADER + b"--- a/f\n+++ b/f\n@@ -3 +3 @@\n-x\n+X\n")[1]
+    assert apply({"f": b"x\n.\n.\n.\nx\n"}, changes, moved=True) == {"f": b"X\n.\n.\n.\nx\n"}
+    assert apply({"f": b"x\n.\n.\nx\n"}, changes, moved=True) == {"f": b"x\n.\n.\nX\n"}
+    with pytest.raises(PatchError, match="does not match"):
+        apply({"f": b"y\n"}, changes, moved=True)
+
+
 def test_an_empty_context_line_without_its_space_still_applies():
     files = {"f": b"a\n\nb\n"}
     change = HEADER + b"--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n a\n\n-b\n+B\n"
